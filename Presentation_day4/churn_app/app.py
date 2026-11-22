@@ -37,6 +37,13 @@ PAGE = """
     .result { margin-top: 24px; padding: 20px; border-radius: 10px; font-size: 18px; }
     .high { background: #fdecea; border-left: 6px solid #ff3621; }
     .low  { background: #e8f5e9; border-left: 6px solid #2e7d32; }
+  .gauge { margin-top: 16px; background: #eee; border-radius: 6px; height: 22px; overflow: hidden; }
+  .gauge-fill { height: 100%; border-radius: 6px; }
+  .fill-high { background: #ff3621; }
+  .fill-low  { background: #2e7d32; }
+  .stats { display: flex; gap: 32px; margin-top: 16px; }
+  .stat small { color: #777; }
+  .action { margin-top: 14px; font-weight: bold; }
   </style>
 </head>
 <body>
@@ -55,6 +62,13 @@ PAGE = """
   <div class="result {{ result.css }}">
     <b>{{ result.customer_id }}</b> — churn risk <b>{{ result.risk_pct }}%</b><br>
     {{ result.verdict }}
+    <div class="gauge"><div class="gauge-fill {{ 'fill-high' if result.high else 'fill-low' }}" style="width: {{ result.risk_pct }}%"></div></div>
+    <div class="stats">
+      <div><b>{{ result.recency_days | int }}</b><br><small>days since last purchase</small></div>
+      <div><b>{{ result.frequency | int }}</b><br><small>orders in the period</small></div>
+      <div><b>₹{{ result.monetary | int }}</b><br><small>total spend</small></div>
+    </div>
+    <p class="action">{{ result.action }}</p>
   </div>
   {% endif %}
 
@@ -88,29 +102,37 @@ def fetch_customers(limit: int = 50):
     return [row[0] for row in rows]
 
 
-def fetch_features(customer_id: str):
+def fetch_customer(customer_id: str):
+    """Look up the 10 model features + the headline numbers for one customer."""
     if not re.fullmatch(r"C\d{4}", customer_id):
         raise ValueError("Invalid customer id")
-    cols = ", ".join(FEATURE_COLUMNS)
+    cols = ", ".join(FEATURE_COLUMNS + ["recency_days"])
+    # customer_id is strictly validated (C####) above, so inlining it is safe —
+    # dict-style "parameters" are rejected by databricks-sdk 0.67+
     rows = run_sql(
-        f"SELECT {cols} FROM {FEATURE_TABLE} WHERE customer_id = :cid",
-        parameters=[{"name": "cid", "value": customer_id, "type": "STRING"}],
+        f"SELECT {cols} FROM {FEATURE_TABLE} WHERE customer_id = '{customer_id}'"
     )
     if not rows:
         raise ValueError(f"Customer {customer_id} not found")
-    return [float(v) for v in rows[0]]
+    values = [float(v) for v in rows[0]]
+    return {
+        "features": values[:-1],        # the 10 columns the model expects
+        "recency_days": values[-1],     # headline numbers for the result card
+        "frequency": values[0],
+        "monetary": values[1],
+    }
 
 
 def predict_churn(features: list) -> float:
     """Call the Model Serving endpoint — same call as any external app."""
     response = requests.post(
-        f"{HOST}/api/2.0/serving-endpoints/{ENDPOINT_NAME}/invocations",
+        f"{HOST}/serving-endpoints/{ENDPOINT_NAME}/invocations",
         headers={**w.config.authenticate(), "Content-Type": "application/json"},
         json={"dataframe_split": {"columns": FEATURE_COLUMNS, "data": [features]}},
         timeout=120,
     )
     response.raise_for_status()
-    return response.json()["predictions"][0]["churn_probability"]
+    return response.json()["predictions"][0]
 
 
 @app.route("/")
@@ -123,7 +145,9 @@ def index():
 @app.route("/predict", methods=["POST"])
 def predict():
     customer_id = request.form.get("customer_id")
-    risk = predict_churn(fetch_features(customer_id))
+    customer = fetch_customer(customer_id)
+    risk = predict_churn(customer["features"])
+    high = risk > 0.5
     return render_template_string(
         PAGE,
         endpoint=ENDPOINT_NAME,
@@ -131,12 +155,21 @@ def predict():
         result={
             "customer_id": customer_id,
             "risk_pct": f"{risk * 100:.0f}",
-            "css": "high" if risk > 0.5 else "low",
+            "css": "high" if high else "low",
+            "high": high,
             "verdict": (
-                "HIGH risk — contact this customer with a retention offer."
-                if risk > 0.5
-                else "Low risk — no action needed right now."
+                "HIGH risk — this customer is likely to churn."
+                if high
+                else "Low risk — this customer is unlikely to churn."
             ),
+            "action": (
+                "Recommended action: contact this customer with a retention offer this week."
+                if high
+                else "Recommended action: no action needed right now."
+            ),
+            "recency_days": customer["recency_days"],
+            "frequency": customer["frequency"],
+            "monetary": customer["monetary"],
         },
     )
 
