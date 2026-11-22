@@ -1,5 +1,0 @@
-command: ["python", "app.py"]
-
-env:
-  - name: "CHURN_WAREHOUSE_ID"
-    value: "d69ebee515cdbada"
