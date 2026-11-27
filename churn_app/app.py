@@ -17,7 +17,7 @@ HOST = w.config.host.rstrip("/")
 
 ENDPOINT_NAME = "retail-churn-classifier"
 FEATURE_TABLE = "retail_ai_prod.features.customer_rfm_features"
-WAREHOUSE_ID = os.environ.get("CHURN_WAREHOUSE_ID", "d69ebee515cdbada")
+WAREHOUSE_ID = os.environ.get("CHURN_WAREHOUSE_ID", "72ea3b2da9f7464d")
 
 FEATURE_COLUMNS = [
     "frequency", "monetary", "avg_order_value", "total_units_purchased",
